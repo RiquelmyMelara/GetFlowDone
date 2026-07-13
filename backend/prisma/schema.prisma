@@ -1,0 +1,132 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Plan {
+  ALPHA
+  AGENCY
+}
+
+enum OnboardingStatus {
+  PENDING
+  AWAITING_APPROVAL
+  RUNNING
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+enum StepStatus {
+  COMPLETED
+  FAILED
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  plan         Plan     @default(ALPHA)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  integration Integration?
+  products    Product[]
+  logs        OnboardingLog[]
+
+  @@map("users")
+}
+
+/// Per-user third-party credentials. Secret columns are AES-256-GCM encrypted
+/// at rest and only decrypted when a tool call needs them.
+model Integration {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  stripeApiKey        String?
+  stripeWebhookSecret String?
+  pandadocApiKey      String?
+  ghlApiKey           String?
+  slackWebhookUrl     String?
+
+  /// Not a secret — stored in plaintext so it can be displayed unmasked.
+  ghlLocationId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("integrations")
+}
+
+/// Per-Stripe-product onboarding configuration.
+model Product {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  stripeProductId String
+  productName     String  @default("")
+
+  contractTemplateId     String?
+  ghlTag                 String?
+  welcomeEmailTemplateId String?
+
+  /// When true, onboarding pauses for Slack approval instead of running immediately.
+  approvalMode Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  logs OnboardingLog[]
+
+  @@unique([userId, stripeProductId])
+  @@map("products")
+}
+
+model OnboardingLog {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  clientEmail     String
+  clientName      String
+  stripePaymentId String
+  stripeProductId String
+
+  status OnboardingStatus @default(PENDING)
+
+  /// Each tool call the agent made, in order. Replaces the JSON-string blob
+  /// the DynamoDB version stored under `steps`.
+  steps OnboardingStep[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@unique([userId, stripePaymentId])
+  @@map("onboarding_logs")
+}
+
+model OnboardingStep {
+  id    String        @id @default(uuid())
+  logId String
+  log   OnboardingLog @relation(fields: [logId], references: [id], onDelete: Cascade)
+
+  /// The tool name the agent invoked, e.g. "pandadoc_send_contract".
+  name   String
+  status StepStatus
+  result String     @db.Text
+
+  createdAt DateTime @default(now())
+
+  @@index([logId])
+  @@map("onboarding_steps")
+}
